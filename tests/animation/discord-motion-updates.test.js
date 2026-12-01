@@ -776,3 +776,172 @@ test('all 13 standalone macros execute cleanly and satisfy Sequencer 4.3.1 motio
         'BLFX active should include the tolling bell effect'
     );
 });
+
+test('multi-target animations play concurrently across all targets and normalize single Token, Array, Set, and flexible stop() inputs', async () => {
+    const rec = installRecordingSequence();
+    const restoreMods = withAssetModules();
+    const origEnd = Sequencer.EffectManager.endEffects;
+    const ended = [];
+    Sequencer.EffectManager.endEffects = async (opts) => { ended.push(opts); };
+
+    try {
+        const caster = makeToken('mc1', 100, 100);
+        const t1 = makeToken('mc2', 300, 100);
+        const t2 = makeToken('mc3', 300, 250);
+
+        // 1. Bless multi-target concurrency: both intros queued before both loops, only 1 waitUntilFinished
+        effect.bless.create(caster, [t1, t2]);
+        const blessEffects = rec.sequences[0].sections.filter((s) => s.type === 'effect');
+        const introIndices = blessEffects
+            .map((e, i) => (e.calls.find((c) => c.method === 'file')?.args[0] === 'jb2a.bless.200px.intro.yellow' ? i : -1))
+            .filter((i) => i >= 0);
+        const loopIndices = blessEffects
+            .map((e, i) => (e.calls.find((c) => c.method === 'file')?.args[0] === 'jb2a.bless.200px.loop.yellow' ? i : -1))
+            .filter((i) => i >= 0);
+        assert.equal(introIndices.length, 2);
+        assert.equal(loopIndices.length, 2);
+        assert.ok(Math.max(...introIndices) < Math.min(...loopIndices), 'all Bless intros must launch before loops');
+        assert.equal(blessEffects[introIndices[0]].calls.some((c) => c.method === 'waitUntilFinished'), false, 'first Bless intro must not block second target');
+        assert.equal(blessEffects[introIndices[1]].calls.some((c) => c.method === 'waitUntilFinished'), true, 'last Bless intro pauses once before loops');
+
+        // Bless accepts single Token and Set<Token> without error
+        assert.ok(effect.bless.create(caster, t1));
+        assert.ok(effect.bless.create(caster, new Set([t1, t2])));
+
+        // Bless stop() supports no-args, single Token, Token[], Set<Token>, and (caster, targets)
+        await effect.bless.stop();
+        assert.deepEqual(ended.at(-1), { name: 'bless - *' });
+        await effect.bless.stop(t1);
+        assert.deepEqual(ended.at(-1), { name: 'bless - Token mc2', object: t1 });
+        ended.length = 0;
+        await effect.bless.stop(caster, [t1, t2]);
+        assert.deepEqual(ended, [
+            { name: 'bless - Token mc2', object: t1 },
+            { name: 'bless - Token mc3', object: t2 },
+        ]);
+
+        // 2. Healing Word multi-target concurrency + single-Token normalization
+        await effect.healingWord.create(caster, [t1, t2], { word: 'Heal!' });
+        const hwEffects = rec.sequences[3].sections.filter((s) => s.type === 'effect');
+        const textIndices = hwEffects
+            .map((e, i) => (e.calls.some((c) => c.method === 'text') ? i : -1))
+            .filter((i) => i >= 0);
+        const healIndices = hwEffects
+            .map((e, i) => (e.calls.find((c) => c.method === 'file')?.args[0] === 'jb2a.healing_generic.200px.yellow02' ? i : -1))
+            .filter((i) => i >= 0);
+        assert.equal(textIndices.length, 4);
+        assert.equal(healIndices.length, 2);
+        assert.ok(Math.max(...textIndices) < Math.min(...healIndices), 'all Healing Word texts must run before heal bursts');
+        const hwWaits = hwEffects.filter((e) => e.calls.some((c) => c.method === 'waitUntilFinished'));
+        assert.equal(hwWaits.length, 1, 'Healing Word must pause only once across all targets');
+
+        assert.ok(await effect.healingWord.create(caster, t1), 'healingWord must accept single Token from AA/BLFX');
+
+        // 3. Guiding Bolt multi-target concurrency
+        await effect.guidingBolt.create(caster, [t1, t2]);
+        const gbEffects = rec.sequences[5].sections.filter((s) => s.type === 'effect');
+        const boltIndices = gbEffects
+            .map((e, i) => (e.calls.find((c) => c.method === 'file')?.args[0] === 'jb2a.guiding_bolt.02.yellow' ? i : -1))
+            .filter((i) => i >= 0);
+        const impactIndices = gbEffects
+            .map((e, i) => (e.calls.find((c) => c.method === 'file')?.args[0] === 'eskie.damage.radiant.01.yellow' ? i : -1))
+            .filter((i) => i >= 0);
+        assert.equal(boltIndices.length, 2);
+        assert.equal(impactIndices.length, 2);
+        assert.ok(Math.max(...boltIndices) < Math.min(...impactIndices), 'all Guiding Bolt projectiles must launch concurrently');
+        assert.equal(gbEffects[boltIndices[0]].calls.some((c) => c.method === 'waitUntilFinished'), false);
+        assert.equal(gbEffects[boltIndices[1]].calls.some((c) => c.method === 'waitUntilFinished'), true);
+
+        // 4. Silvery Barbs single-Token normalization (from AA/BLFX)
+        const sbSingle = await effect.silveryBarbs.create(caster, t1);
+        assert.ok(sbSingle, 'silveryBarbs must accept single Token');
+        assertSequencer431MotionContracts(rec.sequences[6], 'silveryBarbs-single-token');
+    } finally {
+        Sequencer.EffectManager.endEffects = origEnd;
+        restoreMods();
+        rec.restore();
+    }
+
+    // 5. Standalone multi-target concurrency (bless.js, healing-word.js, guiding-bolt.js)
+    const t1 = makeToken('st1', 300, 100);
+    const t2 = makeToken('st2', 300, 250);
+
+    const blessMulti = await runStandaloneMacro('bless.js', { targets: [t1, t2] });
+    assert.equal(blessMulti.sequences.length, 1);
+    assert.equal(
+        blessMulti.sequences[0].sections.filter((s) => s.calls.some((c) => c.method === 'waitUntilFinished')).length,
+        1,
+        'standalone bless.js must pause only once across all targets'
+    );
+
+    const hwMulti = await runStandaloneMacro('healing-word.js', { targets: [t1, t2], dialogPromptResult: 'Rise!' });
+    assert.equal(hwMulti.sequences.length, 1);
+    assert.equal(
+        hwMulti.sequences[0].sections.filter((s) => s.calls.some((c) => c.method === 'waitUntilFinished')).length,
+        1,
+        'standalone healing-word.js must pause only once across all targets'
+    );
+
+    const gbMulti = await runStandaloneMacro('guiding-bolt.js', { targets: [t1, t2] });
+    assert.equal(gbMulti.sequences.length, 2, 'standalone guiding-bolt.js launches 2 parallel per-target Sequences via Promise.all');
+
+    const gdMulti = await runStandaloneMacro('guidance.js', { targets: [t1, t2] });
+    assert.equal(gdMulti.sequences.length, 1);
+    assert.equal(
+        gdMulti.sequences[0].sections.filter((s) => s.calls.some((c) => c.method === 'waitUntilFinished')).length,
+        1,
+        'standalone guidance.js must pause only once across all targets'
+    );
+
+    const sfMulti = await runStandaloneMacro('sacred-flame.js', { targets: [t1, t2] });
+    assert.equal(sfMulti.sequences.length, 1);
+    assert.equal(
+        sfMulti.sequences[0].sections.filter((s) => s.calls.some((c) => c.method === 'waitUntilFinished')).length,
+        1,
+        'standalone sacred-flame.js must pause only once across all targets'
+    );
+
+    const ttdMulti = await runStandaloneMacro('toll-the-dead.js', { targets: [t1, t2] });
+    assert.equal(ttdMulti.sequences.length, 1);
+    assert.equal(
+        ttdMulti.sequences[0].sections.filter((s) => s.calls.some((c) => c.method === 'waitUntilFinished')).length,
+        1,
+        'standalone toll-the-dead.js must pause only once across all targets'
+    );
+
+    const pnMulti = await runStandaloneMacro('panache.js', { targets: [t1, t2] });
+    assert.equal(pnMulti.sequences.length, 1);
+    assert.equal(pnMulti.sequences[0].sections.filter((s) => s.type === 'motion').length, 2);
+
+    const thlT1 = makeStatefulToken('stThl1', 300, 100, 45);
+    const thlT2 = makeStatefulToken('stThl2', 300, 250, 90);
+    const thlMulti = await runStandaloneMacro('tashas-hideous-laughter.js', { targets: [thlT1, thlT2], runThenDo: true });
+    assert.equal(thlMulti.sequences.length, 1);
+    assert.equal(thlMulti.sequences[0].sections.filter((s) => s.type === 'motion').length, 4);
+
+    // 6. Zero-arg tashasHideousLaughter.stop() cleans up all flagged/active tokens on canvas
+    const rec2 = installRecordingSequence();
+    const restoreMods2 = withAssetModules();
+    const origPlaceables = canvas.tokens.placeables;
+    const origEndFx2 = Sequencer.EffectManager.endEffects;
+    const origEndMotion2 = Sequencer.MotionManager.endMotions;
+    const endedFx2 = [];
+    const endedMotion2 = [];
+    Sequencer.EffectManager.endEffects = async (opts) => { endedFx2.push(opts); };
+    Sequencer.MotionManager.endMotions = (t, opts) => { endedMotion2.push({ t, opts }); return 1; };
+    canvas.tokens.placeables = [thlT1, thlT2];
+
+    try {
+        await effect.tashasHideousLaughter.stop();
+        assert.equal(endedMotion2.length, 2);
+        assert.equal(thlT1.document.getFlag(MODULE_ID, 'hideousLaughterRotation'), undefined);
+        assert.equal(thlT2.document.getFlag(MODULE_ID, 'hideousLaughterRotation'), undefined);
+        assert.equal(endedFx2.some((e) => e.name === '* Hideous Laughter'), true);
+    } finally {
+        canvas.tokens.placeables = origPlaceables;
+        Sequencer.EffectManager.endEffects = origEndFx2;
+        Sequencer.MotionManager.endMotions = origEndMotion2;
+        restoreMods2();
+        rec2.restore();
+    }
+});
