@@ -5,6 +5,7 @@ import { closest } from '../../../lib/filemanager.js';
 import { settingsOverride } from '../../../lib/settings.js';
 import { adapter } from '../../../adapters/index.js';
 import { applySound, DEFAULT_SOUND_CONFIG } from '../../utils/sound.js';
+import { normalizeTargets, resolveStopArguments, TargetInput } from '../../utils/targets.js';
 
 export interface SanctuaryConfig {
     id?: string;
@@ -74,11 +75,13 @@ function _addSanctuaryAura(sequence: Sequence, target: Token, label: string, glo
         .zIndex(1);
 }
 
-async function create(token: Token, target: Token, config: SanctuaryConfig = {}): Promise<Sequence> {
+async function create(token: Token, targets: TargetInput, config: SanctuaryConfig = {}): Promise<Sequence | null> {
     config = settingsOverride(config);
     const mConfig = adapter.mergeObject(DEFAULT_CONFIG, config);
     const { id, glowColor, sound } = mConfig;
-    const label = `${target.name} ${id}`;
+
+    const targetList = normalizeTargets(targets);
+    if (targetList.length === 0) return null;
 
     const sequence = new Sequence();
     applySound(sequence, sound);
@@ -89,13 +92,16 @@ async function create(token: Token, target: Token, config: SanctuaryConfig = {})
         .attachTo(token)
         .scaleToObject(1.25, { considerTokenScale: true });
 
-    _addSanctuaryAura(sequence, target, label, glowColor);
+    // Apply sanctuary ward concurrently to all targets
+    for (const target of targetList) {
+        _addSanctuaryAura(sequence, target, `${target.name} ${id}`, glowColor);
+    }
 
     return sequence;
 }
 
-async function play(token: Token, target: Token, config: SanctuaryConfig = {}): Promise<any> {
-    const sequence = await create(token, target, config);
+async function play(token: Token, targets: TargetInput, config: SanctuaryConfig = {}): Promise<any> {
+    const sequence = await create(token, targets, config);
     if (sequence) return sequence.play();
 }
 
@@ -117,9 +123,27 @@ async function playEffect(target: Token, config: SanctuaryConfig = {}): Promise<
     if (sequence) return sequence.play();
 }
 
-async function stop(target: Token, config: SanctuaryConfig = {}): Promise<void> {
+async function stopTarget(target: Token, config: SanctuaryConfig = {}): Promise<void> {
     const { id } = adapter.mergeObject(DEFAULT_CONFIG, config);
     await Sequencer.EffectManager.endEffects({ name: `${target.name} ${id}`, object: target });
+}
+
+async function stop(
+    targetsOrToken?: TargetInput,
+    maybeTargetsOrConfig?: TargetInput | SanctuaryConfig,
+    maybeConfig: SanctuaryConfig = {}
+): Promise<void> {
+    const { targets: targetList, config } = resolveStopArguments<SanctuaryConfig>(targetsOrToken, maybeTargetsOrConfig, maybeConfig);
+    const { id } = adapter.mergeObject(DEFAULT_CONFIG, config);
+
+    if (targetList.length === 0) {
+        await Sequencer.EffectManager.endEffects({ name: `* ${id}` });
+        return;
+    }
+
+    for (const target of targetList) {
+        await stopTarget(target, config);
+    }
 }
 
 export const sanctuary = {
@@ -129,7 +153,7 @@ export const sanctuary = {
     effect: {
         create: createEffect,
         play: playEffect,
-        stop,
+        stop: stopTarget,
         default_config: DEFAULT_CONFIG,
     },
     default_config: DEFAULT_CONFIG,

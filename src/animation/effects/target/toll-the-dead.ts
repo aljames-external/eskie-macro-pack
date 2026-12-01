@@ -5,6 +5,7 @@ import { closest } from '../../../lib/filemanager.js';
 import { settingsOverride } from '../../../lib/settings.js';
 import { adapter } from '../../../adapters/index.js';
 import { applySound, DEFAULT_SOUND_CONFIG } from '../../utils/sound.js';
+import { normalizeTargets, TargetInput } from '../../utils/targets.js';
 
 export interface TollTheDeadConfig {
     id?: string;
@@ -24,26 +25,9 @@ function hasBlfxAssets(): boolean {
     );
 }
 
-async function create(token: Token, target: Token, config: TollTheDeadConfig = {}): Promise<Sequence> {
-    config = settingsOverride(config);
-    const mConfig = adapter.mergeObject(DEFAULT_CONFIG, config);
-    const { sound } = mConfig;
-    const targetRotation = adapter.getTokenRotation(target);
-
-    const sequence = new Sequence();
-    applySound(sequence, sound);
-
-    // Necrotic-shifted divine casting sigil extending from caster toward target
-    sequence.effect()
-        .file(closest('eskie.casting.divine.01.side.one_shot.green'))
-        .attachTo(token)
-        .scaleToObject(1, { considerTokenScale: true })
-        .rotateTowards(target)
-        .filter('ColorMatrix', { hue: 75 })
-        .waitUntilFinished(-750);
-
+function _addTargetBellAndWave(sequence: Sequence, target: Token, includeBlfx: boolean): void {
     // Tolling ghostly bell above the target (optional BLFX asset pack guarded cleanly)
-    if (hasBlfxAssets()) {
+    if (includeBlfx) {
         sequence.effect()
             .file(closest('blfx.misc.audio_animation.bell_alarm.1.loop_fast.color2'))
             .attachTo(target, { bindRotation: false })
@@ -69,8 +53,10 @@ async function create(token: Token, target: Token, config: TollTheDeadConfig = {
         .filter('ColorMatrix', { hue: -75 })
         .fadeOut(500)
         .opacity(0.8);
+}
 
-    sequence.wait(500);
+function _addTargetNecroticImpact(sequence: Sequence, target: Token): void {
+    const targetRotation = adapter.getTokenRotation(target);
 
     // Necrotic damage flash centered on the target
     sequence.effect()
@@ -89,16 +75,55 @@ async function create(token: Token, target: Token, config: TollTheDeadConfig = {
         .opacity(0.5)
         .duration(1000)
         .fadeOut(250);
+}
+
+async function create(token: Token, targets: TargetInput, config: TollTheDeadConfig = {}): Promise<Sequence | null> {
+    config = settingsOverride(config);
+    const mConfig = adapter.mergeObject(DEFAULT_CONFIG, config);
+    const { sound } = mConfig;
+
+    const targetList = normalizeTargets(targets);
+    if (targetList.length === 0) return null;
+
+    const includeBlfx = hasBlfxAssets();
+    const sequence = new Sequence();
+    applySound(sequence, sound);
+
+    // Pass 1: Play necrotic casting sigil(s) concurrently toward all targets
+    for (let i = 0; i < targetList.length; i++) {
+        const castEffect = sequence.effect()
+            .file(closest('eskie.casting.divine.01.side.one_shot.green'))
+            .attachTo(token)
+            .scaleToObject(1, { considerTokenScale: true })
+            .rotateTowards(targetList[i])
+            .filter('ColorMatrix', { hue: 75 });
+
+        if (i === targetList.length - 1) {
+            castEffect.waitUntilFinished(-750);
+        }
+    }
+
+    // Pass 2: Spawn tolling bell and shockwave concurrently above all targets
+    for (const target of targetList) {
+        _addTargetBellAndWave(sequence, target, includeBlfx);
+    }
+
+    sequence.wait(500);
+
+    // Pass 3: Trigger necrotic burst and hit vibration concurrently on all targets
+    for (const target of targetList) {
+        _addTargetNecroticImpact(sequence, target);
+    }
 
     return sequence;
 }
 
-async function play(token: Token, target: Token, config: TollTheDeadConfig = {}): Promise<any> {
-    const sequence = await create(token, target, config);
+async function play(token: Token, targets: TargetInput, config: TollTheDeadConfig = {}): Promise<any> {
+    const sequence = await create(token, targets, config);
     if (sequence) return sequence.play();
 }
 
-async function stop(_target: Token, _config: TollTheDeadConfig = {}): Promise<void> {
+async function stop(_targets?: TargetInput, _config: TollTheDeadConfig = {}): Promise<void> {
     // Transient necrotic cantrip — no persistent effects to end
 }
 

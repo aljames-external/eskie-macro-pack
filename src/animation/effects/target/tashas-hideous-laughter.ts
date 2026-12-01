@@ -7,6 +7,7 @@ import { settingsOverride } from '../../../lib/settings.js';
 import { adapter } from '../../../adapters/index.js';
 import { applySound, DEFAULT_SOUND_CONFIG } from '../../utils/sound.js';
 import { resolveMotionTarget, endEffectsAndMotions } from '../../utils/motion.js';
+import { normalizeTargets, resolveStopArguments, TargetInput } from '../../utils/targets.js';
 
 export interface TashasHideousLaughterConfig {
     id?: string;
@@ -71,17 +72,15 @@ function _addPersistentLaughter(
         .persist();
 }
 
-async function create(token: Token, target: Token, config: TashasHideousLaughterConfig = {}): Promise<Sequence> {
-    config = settingsOverride(config);
-    const mConfig = adapter.mergeObject(DEFAULT_CONFIG, config);
-    const { id, proneRotation, sound } = mConfig;
-    const label = `${target.name} ${id}`;
-
+function _addTargetFullLaughter(
+    sequence: Sequence,
+    token: Token,
+    target: Token,
+    label: string,
+    proneRotation: number
+): void {
     const targetRotation = adapter.getTokenRotation(target);
     const motionTarget = resolveMotionTarget(target);
-
-    const sequence = new Sequence();
-    applySound(sequence, sound);
 
     // Golden-shifted swirling ribbon and twinkling stars engulfing the target
     sequence.effect()
@@ -139,12 +138,29 @@ async function create(token: Token, target: Token, config: TashasHideousLaughter
     }
 
     _addPersistentLaughter(sequence, target, label, proneRotation, 750);
+}
+
+async function create(token: Token, targets: TargetInput, config: TashasHideousLaughterConfig = {}): Promise<Sequence | null> {
+    config = settingsOverride(config);
+    const mConfig = adapter.mergeObject(DEFAULT_CONFIG, config);
+    const { id, proneRotation, sound } = mConfig;
+
+    const targetList = normalizeTargets(targets);
+    if (targetList.length === 0) return null;
+
+    const sequence = new Sequence();
+    applySound(sequence, sound);
+
+    // Apply laughter cast, hop, and persistent rolling motion concurrently to all targets
+    for (const target of targetList) {
+        _addTargetFullLaughter(sequence, token, target, `${target.name} ${id}`, proneRotation);
+    }
 
     return sequence;
 }
 
-async function play(token: Token, target: Token, config: TashasHideousLaughterConfig = {}): Promise<any> {
-    const sequence = await create(token, target, config);
+async function play(token: Token, targets: TargetInput, config: TashasHideousLaughterConfig = {}): Promise<any> {
+    const sequence = await create(token, targets, config);
     if (sequence) return sequence.play();
 }
 
@@ -166,7 +182,7 @@ async function playEffect(target: Token, config: TashasHideousLaughterConfig = {
     if (sequence) return sequence.play();
 }
 
-async function stop(target: Token, config: TashasHideousLaughterConfig = {}): Promise<void> {
+async function stopTarget(target: Token, config: TashasHideousLaughterConfig = {}): Promise<void> {
     const { id } = adapter.mergeObject(DEFAULT_CONFIG, config);
     const label = `${target.name} ${id}`;
 
@@ -187,6 +203,31 @@ async function stop(target: Token, config: TashasHideousLaughterConfig = {}): Pr
         .play();
 }
 
+async function stop(
+    targetsOrToken?: TargetInput,
+    maybeTargetsOrConfig?: TargetInput | TashasHideousLaughterConfig,
+    maybeConfig: TashasHideousLaughterConfig = {}
+): Promise<void> {
+    const { targets: targetList, config } = resolveStopArguments<TashasHideousLaughterConfig>(targetsOrToken, maybeTargetsOrConfig, maybeConfig);
+    if (targetList.length === 0) {
+        const { id } = adapter.mergeObject(DEFAULT_CONFIG, config);
+        for (const placeable of canvas.tokens.placeables) {
+            const label = `${placeable.name} ${id}`;
+            const hasEffect = (Sequencer.EffectManager.getEffects({ name: label, object: placeable }) ?? []).length > 0;
+            const hasFlag = placeable.document.getFlag(MODULE_ID, 'hideousLaughterRotation') !== undefined;
+            if (hasEffect || hasFlag) {
+                await stopTarget(placeable, config);
+            }
+        }
+        await Sequencer.EffectManager.endEffects({ name: `* ${id}` });
+        return;
+    }
+
+    for (const target of targetList) {
+        await stopTarget(target, config);
+    }
+}
+
 export const tashasHideousLaughter = {
     create,
     play,
@@ -194,7 +235,7 @@ export const tashasHideousLaughter = {
     effect: {
         create: createEffect,
         play: playEffect,
-        stop,
+        stop: stopTarget,
         default_config: DEFAULT_CONFIG,
     },
     default_config: DEFAULT_CONFIG,

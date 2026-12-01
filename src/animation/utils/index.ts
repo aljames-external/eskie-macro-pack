@@ -4,6 +4,7 @@ import { text } from './text.js';
 import { grid } from './grid.js';
 import { sound } from './sound.js';
 import { motion } from './motion.js';
+import { targets } from './targets.js';
 
 export const utils = {
     positions,
@@ -12,4 +13,5 @@ export const utils = {
     grid,
     sound,
     motion,
+    targets,
 };

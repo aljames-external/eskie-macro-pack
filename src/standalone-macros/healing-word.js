@@ -62,9 +62,10 @@ seq.effect()
     .fadeOut(500)
     .duration(500);
 
-for (const target of targets) {
+// Pass 1: Play pulse, impact, and descending healing word concurrently on all targets
+for (let i = 0; i < targets.length; i++) {
+    const target = targets[i];
     const targetWidth = target.document.width ?? 1;
-    const targetRotation = target.document.rotation ?? 0;
 
     const style = {
         fill: '#ffffff',
@@ -82,23 +83,19 @@ for (const target of targets) {
         fontWeight: 'bold',
     };
 
-    const targetSeq = new Sequence();
-
-    // Radiant pulse and impact flash above the target
-    targetSeq.effect()
+    seq.effect()
         .file(closest('eskie.pulse.energy.01.yellow'))
         .attachTo(target, { offset: { y: -0.5 }, bindRotation: false, gridUnits: true })
         .scaleToObject(0.9, { considerTokenScale: true })
         .zIndex(2);
 
-    targetSeq.effect()
+    seq.effect()
         .file(closest(`jb2a.impact.010.${color}`))
         .attachTo(target, { offset: { y: -0.5 }, bindRotation: false, gridUnits: true })
         .scaleToObject(1, { considerTokenScale: true })
         .zIndex(2.1);
 
-    // Blurred drop-shadow text centered on the target
-    targetSeq.effect()
+    seq.effect()
         .text(`${word}`, styleShadow)
         .attachTo(target, { offset: { y: 0 }, bindRotation: false, gridUnits: true })
         .animateProperty('sprite', 'scale.x', { from: 1, to: 1.1, duration: 1000, delay: 500, ease: 'easeInOutSine', gridUnits: true })
@@ -110,8 +107,7 @@ for (const target of targets) {
         .scaleIn(0, 500, { ease: 'easeOutElastic' })
         .fadeOut(250);
 
-    // Glowing healing word descending into the target
-    targetSeq.effect()
+    const glowText = seq.effect()
         .text(`${word}`, style)
         .attachTo(target, { offset: { y: -0.5 }, bindRotation: false, gridUnits: true })
         .animateProperty('spriteContainer', 'position.y', { from: 0, to: 0.5, duration: 1000, delay: 500, ease: 'easeInOutSine', gridUnits: true })
@@ -121,23 +117,29 @@ for (const target of targets) {
         .rotateIn(-10, 1000, { ease: 'easeOutElastic' })
         .scaleIn(0, 500, { ease: 'easeOutElastic' })
         .zIndex(1)
-        .fadeOut(250)
-        .waitUntilFinished(-250);
+        .fadeOut(250);
 
-    // Healing energy bursts as the word settles
-    targetSeq.effect()
+    if (i === targets.length - 1) {
+        glowText.waitUntilFinished(-250);
+    }
+}
+
+// Pass 2: Play healing bursts and glow aura concurrently on all targets
+for (const target of targets) {
+    const targetRotation = target.document.rotation ?? 0;
+
+    seq.effect()
         .file(closest('jb2a.healing_generic.200px.yellow02'))
         .attachTo(target)
         .scaleToObject(0.8, { considerTokenScale: true })
         .zIndex(2);
 
-    targetSeq.effect()
+    seq.effect()
         .file(closest(`eskie.buff.one_shot.health.${color}`))
         .attachTo(target)
         .scaleToObject(1, { considerTokenScale: true });
 
-    // Glowing aura silhouette behind target
-    targetSeq.effect()
+    seq.effect()
         .copySprite(target)
         .spriteRotation(-targetRotation)
         .opacity(0.5)
@@ -148,8 +150,6 @@ for (const target of targets) {
         .fadeIn(500)
         .belowTokens()
         .fadeOut(500, { ease: 'easeInSine' });
-
-    seq.addSequence(targetSeq);
 }
 
 await seq.play();

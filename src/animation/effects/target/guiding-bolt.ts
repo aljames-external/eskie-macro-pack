@@ -5,6 +5,7 @@ import { closest } from '../../../lib/filemanager.js';
 import { settingsOverride } from '../../../lib/settings.js';
 import { adapter } from '../../../adapters/index.js';
 import { applySound, DEFAULT_SOUND_CONFIG } from '../../utils/sound.js';
+import { normalizeTargets, resolveStopArguments, TargetInput } from '../../utils/targets.js';
 
 export interface GuidingBoltConfig {
     id?: string;
@@ -49,24 +50,8 @@ function _addPersistentMark(sequence: Sequence, target: Token, label: string, gl
         .zIndex(1);
 }
 
-async function create(token: Token, target: Token, config: GuidingBoltConfig = {}): Promise<Sequence> {
-    config = settingsOverride(config);
-    const mConfig = adapter.mergeObject(DEFAULT_CONFIG, config);
-    const { id, color, glowColor, sound } = mConfig;
-    const label = `${target.name} ${id}`;
+function _addImpactAndMark(sequence: Sequence, target: Token, label: string, color: string, glowColor: string): void {
     const targetRotation = adapter.getTokenRotation(target);
-
-    const sequence = new Sequence();
-    applySound(sequence, sound);
-
-    // Radiant projectile bolt streaking from caster to target
-    sequence.effect()
-        .file(closest(`jb2a.guiding_bolt.02.${color}`))
-        .atLocation(token, { offset: { x: 0, y: 0 }, gridUnits: true })
-        .stretchTo(target)
-        .scale(0.75)
-        .playbackRate(1)
-        .waitUntilFinished(-2000);
 
     // Radiant impact explosion on the target
     sequence.effect()
@@ -88,12 +73,43 @@ async function create(token: Token, target: Token, config: GuidingBoltConfig = {
         .fadeOut(250);
 
     _addPersistentMark(sequence, target, label, glowColor);
+}
+
+async function create(token: Token, targets: TargetInput, config: GuidingBoltConfig = {}): Promise<Sequence | null> {
+    config = settingsOverride(config);
+    const mConfig = adapter.mergeObject(DEFAULT_CONFIG, config);
+    const { id, color, glowColor, sound } = mConfig;
+
+    const targetList = normalizeTargets(targets);
+    if (targetList.length === 0) return null;
+
+    const sequence = new Sequence();
+    applySound(sequence, sound);
+
+    // Pass 1: Launch radiant bolts concurrently toward all targets
+    for (let i = 0; i < targetList.length; i++) {
+        const bolt = sequence.effect()
+            .file(closest(`jb2a.guiding_bolt.02.${color}`))
+            .atLocation(token, { offset: { x: 0, y: 0 }, gridUnits: true })
+            .stretchTo(targetList[i])
+            .scale(0.75)
+            .playbackRate(1);
+
+        if (i === targetList.length - 1) {
+            bolt.waitUntilFinished(-2000);
+        }
+    }
+
+    // Pass 2: Trigger radiant impact, hit vibration, and persistent luminous mark concurrently on all targets
+    for (const target of targetList) {
+        _addImpactAndMark(sequence, target, `${target.name} ${id}`, color, glowColor);
+    }
 
     return sequence;
 }
 
-async function play(token: Token, target: Token, config: GuidingBoltConfig = {}): Promise<any> {
-    const sequence = await create(token, target, config);
+async function play(token: Token, targets: TargetInput, config: GuidingBoltConfig = {}): Promise<any> {
+    const sequence = await create(token, targets, config);
     if (sequence) return sequence.play();
 }
 
@@ -115,9 +131,27 @@ async function playEffect(target: Token, config: GuidingBoltConfig = {}): Promis
     if (sequence) return sequence.play();
 }
 
-async function stop(target: Token, config: GuidingBoltConfig = {}): Promise<void> {
+async function stopTarget(target: Token, config: GuidingBoltConfig = {}): Promise<void> {
     const { id } = adapter.mergeObject(DEFAULT_CONFIG, config);
     await Sequencer.EffectManager.endEffects({ name: `${target.name} ${id}`, object: target });
+}
+
+async function stop(
+    targetsOrToken?: TargetInput,
+    maybeTargetsOrConfig?: TargetInput | GuidingBoltConfig,
+    maybeConfig: GuidingBoltConfig = {}
+): Promise<void> {
+    const { targets: targetList, config } = resolveStopArguments<GuidingBoltConfig>(targetsOrToken, maybeTargetsOrConfig, maybeConfig);
+    const { id } = adapter.mergeObject(DEFAULT_CONFIG, config);
+
+    if (targetList.length === 0) {
+        await Sequencer.EffectManager.endEffects({ name: `* ${id}` });
+        return;
+    }
+
+    for (const target of targetList) {
+        await stopTarget(target, config);
+    }
 }
 
 export const guidingBolt = {
@@ -127,7 +161,7 @@ export const guidingBolt = {
     effect: {
         create: createEffect,
         play: playEffect,
-        stop,
+        stop: stopTarget,
         default_config: DEFAULT_CONFIG,
     },
     default_config: DEFAULT_CONFIG,

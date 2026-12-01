@@ -5,13 +5,15 @@ import { closest } from "../../../lib/filemanager.js";
 
 import { adapter } from "../../../adapters/index.js";
 import { applySound, DEFAULT_SOUND_CONFIG } from "../../utils/sound.js";
+import { normalizeTargets, TargetInput } from "../../utils/targets.js";
 const DEFAULT_CONFIG = {
     position: undefined,
     sound: { ...DEFAULT_SOUND_CONFIG },
 };
 
-async function create(targets: Token[], config: any = {}) {
+async function create(targets: TargetInput, config: any = {}) {
     const mConfig = adapter.mergeObject(DEFAULT_CONFIG, config);
+    const targetList = normalizeTargets(targets);
     const sequence = new Sequence();
     applySound(sequence, mConfig.sound);
 
@@ -44,28 +46,23 @@ async function create(targets: Token[], config: any = {}) {
         .animateProperty('spriteContainer', 'position.y', { from: 0, to: 100, duration: 3000 })
         .zIndex(5);
 
-    // Target effects
-    if (targets) {
-        targets.forEach(target => {
-            new Sequence()
-                .effect()
-                .file(closest("jb2a.sleep.symbol.dark_orangepurple"))
-                .scaleIn(0, 500, { ease: "easeOutQuint" })
-                .fadeOut(1000)
-                .atLocation(target)
-                .attachTo(target, { bindRotation: false, bindAlpha: false })
-                .persist()
-                .scaleToObject(2)
-                .name(`Sleep-${target.id}`)
-                .play();
-        });
+    // Target effects (concurrent across all targets)
+    for (const target of targetList) {
+        sequence.effect()
+            .file(closest("jb2a.sleep.symbol.dark_orangepurple"))
+            .scaleIn(0, 500, { ease: "easeOutQuint" })
+            .fadeOut(1000)
+            .atLocation(target)
+            .attachTo(target, { bindRotation: false, bindAlpha: false })
+            .persist()
+            .scaleToObject(2, { considerTokenScale: true })
+            .name(`Sleep-${target.id}`);
     }
-
 
     return sequence;
 }
 
-async function play(targets: Token[], config: any = {}) {
+async function play(targets: TargetInput, config: any = {}) {
     const mConfig = adapter.mergeObject(DEFAULT_CONFIG, config);
     let position = mConfig.position;
     const crosshairConfig = {
@@ -88,11 +85,11 @@ async function play(targets: Token[], config: any = {}) {
     if (sequence) { return sequence.play(); }
 }
 
-function stop(targets: Token[], config: any = {}) {
-    const mConfig = adapter.mergeObject(DEFAULT_CONFIG, config);
-    targets.forEach(t => {
+function stop(targets: TargetInput, _config: any = {}) {
+    const targetList = normalizeTargets(targets);
+    for (const t of targetList) {
         Sequencer.EffectManager.endEffects({ name: `Sleep-${t.id}` });
-    });
+    }
 }
 
 export const sleep = {

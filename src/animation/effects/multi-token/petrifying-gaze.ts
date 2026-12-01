@@ -6,6 +6,7 @@
 
 import { closest } from '../../../lib/filemanager.js';
 import { applySound, DEFAULT_SOUND_CONFIG } from '../../utils/sound.js';
+import { normalizeTargets, TargetInput } from '../../utils/targets.js';
 
 import { adapter } from "../../../adapters/index.js";
 const DEFAULT_CONFIG = {
@@ -22,9 +23,10 @@ const DEFAULT_CONFIG = {
  * @param {string} [config.id='PetrifyingGaze'] The id of the effect.
  * @returns {Promise<Sequence>} A promise that resolves with the complete effect sequence.
  */
-async function create(token: Token, targets: Token[], config: any = {}) {
+async function create(token: Token, targets: TargetInput, config: any = {}) {
     const mConfig = adapter.mergeObject(DEFAULT_CONFIG, config);
     const { id, sound } = mConfig;
+    const targetList = normalizeTargets(targets);
     const eyeAnimation = "jb2a.eyes.01.single.orangeyellow";
 
     let sequence = new Sequence();
@@ -73,7 +75,7 @@ async function create(token: Token, targets: Token[], config: any = {}) {
         .fadeOut(500);
 
     // Effects for each target
-    for (const target of targets) {
+    for (const target of targetList) {
         sequence
             .effect()
             .file(closest(eyeAnimation))
@@ -132,7 +134,7 @@ async function create(token: Token, targets: Token[], config: any = {}) {
  * @param {object} [config={}] Configuration for the effect.
  * @returns {Promise<void>} A promise that resolves when the effect is finished.
  */
-async function play(token: Token, targets: Token[], config: any = {}) {
+async function play(token: Token, targets: TargetInput, config: any = {}) {
     let seq = await create(token, targets, config);
     if (seq) { await seq.play(); }
 }

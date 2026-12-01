@@ -4,6 +4,7 @@
 import { closest } from "../../../lib/filemanager.js";
 import { adapter } from "../../../adapters/index.js";
 import { applySound, DEFAULT_SOUND_CONFIG } from "../../utils/sound.js";
+import { normalizeTargets, TargetInput } from "../../utils/targets.js";
 
 const DEFAULT_CONFIG = {
     id: 'ChannelDivinityDreadAspect',
@@ -11,9 +12,10 @@ const DEFAULT_CONFIG = {
     sound: { ...DEFAULT_SOUND_CONFIG }
 };
 
-async function create(token: Token, targets: Token[], config: any = {}) {
+async function create(token: Token, targets: TargetInput = [], config: any = {}) {
     const mConfig = adapter.mergeObject(DEFAULT_CONFIG, config);
     const { darkMap, sound } = mConfig;
+    const targetList = normalizeTargets(targets);
 
     const sequence = new Sequence();
     applySound(sequence, sound);
@@ -139,7 +141,7 @@ async function create(token: Token, targets: Token[], config: any = {}) {
         .filter("ColorMatrix", { brightness: 0 })
         .tint("#e51e19");
 
-    targets.forEach(target => {
+    for (const target of targetList) {
         sequence.effect()
             .file(closest("jb2a.toll_the_dead.red.skull_smoke"))
             .attachTo(target)
@@ -172,12 +174,12 @@ async function create(token: Token, targets: Token[], config: any = {}) {
             .animateProperty('spriteContainer', 'position.y', { from: 0, to: -0.6, duration: 1000, gridUnits: true })
             .filter("ColorMatrix", { saturate: 1, hue: 20 })
             .zIndex(0.3);
-    });
+    }
 
     return sequence;
 }
 
-async function play(token: Token, targets: Token[], config: any = {}) {
+async function play(token: Token, targets: TargetInput = [], config: any = {}) {
     const sequence = await create(token, targets, config);
     if (sequence) { return sequence.play(); }
 }

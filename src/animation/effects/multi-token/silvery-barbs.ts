@@ -6,6 +6,7 @@ import { settingsOverride } from '../../../lib/settings.js';
 import { adapter } from '../../../adapters/index.js';
 import { applySound, DEFAULT_SOUND_CONFIG } from '../../utils/sound.js';
 import { resolveMotionTarget } from '../../utils/motion.js';
+import { normalizeTargets, TargetInput } from '../../utils/targets.js';
 
 export interface SilveryBarbsConfig {
     id?: string;
@@ -19,15 +20,16 @@ const DEFAULT_CONFIG: SilveryBarbsConfig = {
     sound: { ...DEFAULT_SOUND_CONFIG },
 };
 
-async function create(token: Token, targets: Token[], config: SilveryBarbsConfig = {}): Promise<Sequence | null> {
+async function create(token: Token, targets: TargetInput, config: SilveryBarbsConfig = {}): Promise<Sequence | null> {
     const { ally: configAlly, ...restConfig } = config;
     const overridden = settingsOverride(restConfig);
     const mConfig = adapter.mergeObject(DEFAULT_CONFIG, overridden);
     const { sound } = mConfig;
 
-    const target = targets[0];
+    const targetList = normalizeTargets(targets);
+    const target = targetList[0];
     if (!target) return null;
-    const ally = targets[1] ?? configAlly ?? null;
+    const ally = targetList[1] ?? configAlly ?? null;
 
     const motionTarget = resolveMotionTarget(target);
     const motionAlly = ally ? resolveMotionTarget(ally) : null;
@@ -121,12 +123,12 @@ async function create(token: Token, targets: Token[], config: SilveryBarbsConfig
     return sequence;
 }
 
-async function play(token: Token, targets: Token[], config: SilveryBarbsConfig = {}): Promise<any> {
+async function play(token: Token, targets: TargetInput, config: SilveryBarbsConfig = {}): Promise<any> {
     const sequence = await create(token, targets, config);
     if (sequence) return sequence.play();
 }
 
-async function stop(_targets: Token[], _config: SilveryBarbsConfig = {}): Promise<void> {
+async function stop(_targets?: TargetInput, _config: SilveryBarbsConfig = {}): Promise<void> {
     // Transient reaction spell — no persistent effects or motions to end
 }
 

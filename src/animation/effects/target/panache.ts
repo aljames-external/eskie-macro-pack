@@ -6,6 +6,7 @@ import { settingsOverride } from '../../../lib/settings.js';
 import { adapter } from '../../../adapters/index.js';
 import { applySound, DEFAULT_SOUND_CONFIG } from '../../utils/sound.js';
 import { resolveMotionTarget, endEffectsAndMotions } from '../../utils/motion.js';
+import { normalizeTargets, resolveStopArguments, TargetInput } from '../../utils/targets.js';
 
 export interface PanacheConfig {
     id?: string;
@@ -20,65 +21,9 @@ const DEFAULT_CONFIG: PanacheConfig = {
     sound: { ...DEFAULT_SOUND_CONFIG },
 };
 
-async function create(token: Token, target: Token, config: PanacheConfig = {}): Promise<Sequence> {
-    config = settingsOverride(config);
-    const mConfig = adapter.mergeObject(DEFAULT_CONFIG, config);
-    const { id, hostile, sound } = mConfig;
-    const label = `${target.name} ${id}`;
-
-    const tokenWidth = adapter.getTokenDimensions(token).widthUnits;
+function _addTargetReaction(sequence: Sequence, target: Token, label: string, hostile: boolean): void {
     const targetWidth = adapter.getTokenDimensions(target).widthUnits;
-    const offsetX = tokenWidth * 0.75;
     const motionTarget = resolveMotionTarget(target);
-
-    const sequence = new Sequence();
-    applySound(sequence, sound);
-
-    // Caster physical flourish sigil aimed at target
-    sequence.effect()
-        .file(closest('eskie.casting.physical.02.center.one_shot.yellow'))
-        .attachTo(token)
-        .rotateTowards(target, { attachTo: true })
-        .scaleToObject(1, { considerTokenScale: true })
-        .spriteOffset({ x: 0.9 * tokenWidth - offsetX }, { gridUnits: true })
-        .zIndex(2);
-
-    sequence.wait(250);
-
-    // Paired swashbuckling blade flourishes
-    sequence.effect()
-        .file(closest('eskie.attack.melee.generic.01.slashing.medium.yellow.slow.03'))
-        .attachTo(token)
-        .rotateTowards(target, { attachTo: true })
-        .scaleToObject(1.5, { considerTokenScale: true })
-        .playbackRate(1.5)
-        .spriteOffset({ x: 0.05 - offsetX }, { gridUnits: true })
-        .zIndex(1);
-
-    sequence.effect()
-        .delay(250)
-        .file(closest('eskie.attack.melee.generic.01.slashing.medium.yellow.fast.03'))
-        .attachTo(token)
-        .rotateTowards(target, { attachTo: true })
-        .scaleToObject(1.5, { considerTokenScale: true })
-        .playbackRate(1.5)
-        .belowTokens()
-        .spriteOffset({ x: -0.1 - offsetX }, { gridUnits: true })
-        .spriteRotation(180)
-        .zIndex(1);
-
-    // Rising crimson rose petals surrounding the swashbuckler
-    sequence.effect()
-        .file(closest('eskie.nature.flower.particle.01.red'))
-        .attachTo(token)
-        .scaleToObject(1.5, { considerTokenScale: true })
-        .fadeIn(250, { ease: 'easeOutQuint' })
-        .fadeOut(1000, { ease: 'easeOutSine' })
-        .playbackRate(1.75)
-        .animateProperty('spriteContainer', 'position.y', { from: 0, to: -0.25, duration: 1000, gridUnits: true, ease: 'easeOutSine' })
-        .duration(2500);
-
-    sequence.wait(250);
 
     if (hostile) {
         // Hostile taunt reaction: crimson lightning spark, agitated shake/pulse motion, persistent Angry emote
@@ -143,18 +88,103 @@ async function create(token: Token, target: Token, config: PanacheConfig = {}): 
             .fadeOut(500)
             .persist();
     }
+}
+
+async function create(token: Token, targets: TargetInput, config: PanacheConfig = {}): Promise<Sequence | null> {
+    config = settingsOverride(config);
+    const mConfig = adapter.mergeObject(DEFAULT_CONFIG, config);
+    const { id, hostile, sound } = mConfig;
+
+    const targetList = normalizeTargets(targets);
+    const primaryTarget = targetList[0];
+    if (!primaryTarget) return null;
+
+    const tokenWidth = adapter.getTokenDimensions(token).widthUnits;
+    const offsetX = tokenWidth * 0.75;
+
+    const sequence = new Sequence();
+    applySound(sequence, sound);
+
+    // Caster physical flourish sigil aimed at primary target
+    sequence.effect()
+        .file(closest('eskie.casting.physical.02.center.one_shot.yellow'))
+        .attachTo(token)
+        .rotateTowards(primaryTarget, { attachTo: true })
+        .scaleToObject(1, { considerTokenScale: true })
+        .spriteOffset({ x: 0.9 * tokenWidth - offsetX }, { gridUnits: true })
+        .zIndex(2);
+
+    sequence.wait(250);
+
+    // Paired swashbuckling blade flourishes
+    sequence.effect()
+        .file(closest('eskie.attack.melee.generic.01.slashing.medium.yellow.slow.03'))
+        .attachTo(token)
+        .rotateTowards(primaryTarget, { attachTo: true })
+        .scaleToObject(1.5, { considerTokenScale: true })
+        .playbackRate(1.5)
+        .spriteOffset({ x: 0.05 - offsetX }, { gridUnits: true })
+        .zIndex(1);
+
+    sequence.effect()
+        .delay(250)
+        .file(closest('eskie.attack.melee.generic.01.slashing.medium.yellow.fast.03'))
+        .attachTo(token)
+        .rotateTowards(primaryTarget, { attachTo: true })
+        .scaleToObject(1.5, { considerTokenScale: true })
+        .playbackRate(1.5)
+        .belowTokens()
+        .spriteOffset({ x: -0.1 - offsetX }, { gridUnits: true })
+        .spriteRotation(180)
+        .zIndex(1);
+
+    // Rising crimson rose petals surrounding the swashbuckler
+    sequence.effect()
+        .file(closest('eskie.nature.flower.particle.01.red'))
+        .attachTo(token)
+        .scaleToObject(1.5, { considerTokenScale: true })
+        .fadeIn(250, { ease: 'easeOutQuint' })
+        .fadeOut(1000, { ease: 'easeOutSine' })
+        .playbackRate(1.75)
+        .animateProperty('spriteContainer', 'position.y', { from: 0, to: -0.25, duration: 1000, gridUnits: true, ease: 'easeOutSine' })
+        .duration(2500);
+
+    sequence.wait(250);
+
+    // Play target reactions concurrently across all targeted creatures
+    for (const target of targetList) {
+        _addTargetReaction(sequence, target, `${target.name} ${id}`, Boolean(hostile));
+    }
 
     return sequence;
 }
 
-async function play(token: Token, target: Token, config: PanacheConfig = {}): Promise<any> {
-    const sequence = await create(token, target, config);
+async function play(token: Token, targets: TargetInput, config: PanacheConfig = {}): Promise<any> {
+    const sequence = await create(token, targets, config);
     if (sequence) return sequence.play();
 }
 
-async function stop(target: Token, config: PanacheConfig = {}): Promise<void> {
+async function stopTarget(target: Token, config: PanacheConfig = {}): Promise<void> {
     const { id } = adapter.mergeObject(DEFAULT_CONFIG, config);
     await endEffectsAndMotions(target, `${target.name} ${id}`);
+}
+
+async function stop(
+    targetsOrToken?: TargetInput,
+    maybeTargetsOrConfig?: TargetInput | PanacheConfig,
+    maybeConfig: PanacheConfig = {}
+): Promise<void> {
+    const { targets: targetList, config } = resolveStopArguments<PanacheConfig>(targetsOrToken, maybeTargetsOrConfig, maybeConfig);
+    const { id } = adapter.mergeObject(DEFAULT_CONFIG, config);
+
+    if (targetList.length === 0) {
+        await Sequencer.EffectManager.endEffects({ name: `* ${id}` });
+        return;
+    }
+
+    for (const target of targetList) {
+        await stopTarget(target, config);
+    }
 }
 
 export const panache = {

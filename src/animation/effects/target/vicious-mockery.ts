@@ -5,6 +5,7 @@ import { closest } from '../../../lib/filemanager.js';
 import { settingsOverride } from '../../../lib/settings.js';
 import { adapter } from '../../../adapters/index.js';
 import { applySound, DEFAULT_SOUND_CONFIG } from '../../utils/sound.js';
+import { normalizeTargets, TargetInput } from '../../utils/targets.js';
 
 export interface ViciousMockeryConfig {
     id?: string;
@@ -97,36 +98,46 @@ async function createCast(token: Token, config: ViciousMockeryConfig = {}): Prom
     return sequence;
 }
 
-async function createImpact(target: Token, config: ViciousMockeryConfig = {}): Promise<Sequence> {
+async function createImpact(targets: TargetInput, config: ViciousMockeryConfig = {}): Promise<Sequence | null> {
     config = settingsOverride(config);
     const mConfig = adapter.mergeObject(DEFAULT_CONFIG, config);
 
+    const targetList = normalizeTargets(targets);
+    if (targetList.length === 0) return null;
+
     const sequence = new Sequence();
     applySound(sequence, mConfig.sound.mock);
-    _addImpactEffects(sequence, target);
+    for (const target of targetList) {
+        _addImpactEffects(sequence, target);
+    }
 
     return sequence;
 }
 
-async function create(token: Token, target: Token, config: ViciousMockeryConfig = {}): Promise<Sequence> {
+async function create(token: Token, targets: TargetInput, config: ViciousMockeryConfig = {}): Promise<Sequence | null> {
     config = settingsOverride(config);
     const mConfig = adapter.mergeObject(DEFAULT_CONFIG, config);
+
+    const targetList = normalizeTargets(targets);
+    if (targetList.length === 0) return null;
 
     const sequence = new Sequence();
     applySound(sequence, mConfig.sound.cast);
     _addCastEffects(sequence, token);
     applySound(sequence, mConfig.sound.mock);
-    _addImpactEffects(sequence, target);
+    for (const target of targetList) {
+        _addImpactEffects(sequence, target);
+    }
 
     return sequence;
 }
 
-async function play(token: Token, target: Token, config: ViciousMockeryConfig = {}): Promise<any> {
-    const sequence = await create(token, target, config);
+async function play(token: Token, targets: TargetInput, config: ViciousMockeryConfig = {}): Promise<any> {
+    const sequence = await create(token, targets, config);
     if (sequence) return sequence.play();
 }
 
-async function stop(_target: Token, _config: ViciousMockeryConfig = {}): Promise<void> {
+async function stop(_targets?: TargetInput, _config: ViciousMockeryConfig = {}): Promise<void> {
     // Transient psychic attack — no persistent effects to end
 }
 

@@ -5,6 +5,7 @@ import { closest } from '../../../lib/filemanager.js';
 import { settingsOverride } from '../../../lib/settings.js';
 import { adapter } from '../../../adapters/index.js';
 import { applySound, DEFAULT_SOUND_CONFIG } from '../../utils/sound.js';
+import { normalizeTargets, resolveStopArguments, TargetInput } from '../../utils/targets.js';
 
 export interface BlessConfig {
     id?: string;
@@ -28,6 +29,27 @@ const DEFAULT_CONFIG: BlessConfig = {
         target: { ...DEFAULT_SOUND_CONFIG },
     },
 };
+
+function _addTargetIntro(sequence: Sequence, target: Token, color: string): ReturnType<Sequence['effect']> {
+    return sequence.effect()
+        .file(closest(`jb2a.bless.200px.intro.${color}`))
+        .attachTo(target)
+        .scaleToObject(1.65, { considerTokenScale: true })
+        .startTime(500)
+        .belowTokens();
+}
+
+function _addTargetLoop(sequence: Sequence, target: Token, label: string, color: string): void {
+    sequence.effect()
+        .name(label)
+        .file(closest(`jb2a.bless.200px.loop.${color}`))
+        .attachTo(target)
+        .scaleToObject(1.65, { considerTokenScale: true })
+        .belowTokens()
+        .fadeIn(500)
+        .fadeOut(500)
+        .persist();
+}
 
 function createCaster(token: Token, config: BlessConfig = {}): Sequence {
     config = settingsOverride(config);
@@ -88,26 +110,10 @@ function createTarget(target: Token, config: BlessConfig = {}): Sequence {
     const sequence = new Sequence();
     applySound(sequence, sound.target);
 
-    // Radiant bless ring intro underneath each blessed target
-    const intro = sequence.effect()
-        .file(closest(`jb2a.bless.200px.intro.${color}`))
-        .attachTo(target)
-        .scaleToObject(1.65, { considerTokenScale: true })
-        .startTime(500)
-        .belowTokens();
-
-    // Persistent active-effect aura loop when enabled
+    const intro = _addTargetIntro(sequence, target, color);
     if (persist) {
         intro.waitUntilFinished(-500);
-        sequence.effect()
-            .name(label)
-            .file(closest(`jb2a.bless.200px.loop.${color}`))
-            .attachTo(target)
-            .scaleToObject(1.65, { considerTokenScale: true })
-            .belowTokens()
-            .fadeIn(500)
-            .fadeOut(500)
-            .persist();
+        _addTargetLoop(sequence, target, label, color);
     }
 
     return sequence;
@@ -123,21 +129,55 @@ async function stopTarget(target: Token, config: BlessConfig = {}): Promise<void
     await Sequencer.EffectManager.endEffects({ name: `${id} - ${target.name}`, object: target });
 }
 
-function create(token: Token, targets: Token[], config: BlessConfig = {}): Sequence {
+function create(token: Token, targets: TargetInput = [], config: BlessConfig = {}): Sequence {
+    config = settingsOverride(config);
+    const mConfig = adapter.mergeObject(DEFAULT_CONFIG, config);
+    const { id, color, persist, sound } = mConfig;
+
+    const targetList = normalizeTargets(targets);
     const sequence = createCaster(token, config);
-    for (const target of targets) {
-        sequence.addSequence(createTarget(target, config));
+
+    if (targetList.length === 0) return sequence;
+
+    applySound(sequence, sound.target);
+
+    // Pass 1: Play Bless intro concurrently across all targets; only pause once on the final intro
+    for (let i = 0; i < targetList.length; i++) {
+        const intro = _addTargetIntro(sequence, targetList[i], color);
+        if (persist && i === targetList.length - 1) {
+            intro.waitUntilFinished(-500);
+        }
     }
+
+    // Pass 2: Transition all targets concurrently into their persistent Bless aura loops
+    if (persist) {
+        for (const target of targetList) {
+            _addTargetLoop(sequence, target, `${id} - ${target.name}`, color);
+        }
+    }
+
     return sequence;
 }
 
-async function play(token: Token, targets: Token[], config: BlessConfig = {}): Promise<any> {
+async function play(token: Token, targets: TargetInput = [], config: BlessConfig = {}): Promise<any> {
     const sequence = create(token, targets, config);
     if (sequence) return sequence.play();
 }
 
-async function stop(targets: Token[], config: BlessConfig = {}): Promise<void> {
-    for (const target of targets) {
+async function stop(
+    targetsOrToken?: TargetInput,
+    maybeTargetsOrConfig?: TargetInput | BlessConfig,
+    maybeConfig: BlessConfig = {}
+): Promise<void> {
+    const { targets: targetList, config } = resolveStopArguments<BlessConfig>(targetsOrToken, maybeTargetsOrConfig, maybeConfig);
+    const { id } = adapter.mergeObject(DEFAULT_CONFIG, config);
+
+    if (targetList.length === 0) {
+        await Sequencer.EffectManager.endEffects({ name: `${id} - *` });
+        return;
+    }
+
+    for (const target of targetList) {
         await stopTarget(target, config);
     }
 }

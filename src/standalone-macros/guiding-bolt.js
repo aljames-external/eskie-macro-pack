@@ -30,9 +30,8 @@ if (activeTargets.length > 0) {
     return ui.notifications.info('Ended Guiding Bolt.');
 }
 
-const sequence = new Sequence();
-
-for (const target of targets) {
+// Launch independent sequences concurrently so every targeted bolt flies and impacts simultaneously
+await Promise.all(targets.map((target) => {
     const label = `${target.name} ${id}`;
     const targetRotation = target.document.rotation ?? 0;
     const targetSeq = new Sequence();
@@ -89,7 +88,5 @@ for (const target of targets) {
         .persist()
         .zIndex(1);
 
-    sequence.addSequence(targetSeq);
-}
-
-await sequence.play();
+    return targetSeq.play();
+}));

@@ -66,21 +66,26 @@ sequence.effect()
     .aboveLighting()
     .duration(2500);
 
-// Per-target radiant bless intro and persistent loop
-for (const target of targets) {
-    const label = `${id} - ${target.name}`;
-    const targetSeq = new Sequence();
-
-    const intro = targetSeq.effect()
+// Pass 1: Play radiant Bless intro concurrently on all targets
+for (let i = 0; i < targets.length; i++) {
+    const target = targets[i];
+    const intro = sequence.effect()
         .file(closest(`jb2a.bless.200px.intro.${color}`))
         .attachTo(target)
         .scaleToObject(1.65, { considerTokenScale: true })
         .startTime(500)
         .belowTokens();
 
-    if (persist) {
+    if (persist && i === targets.length - 1) {
         intro.waitUntilFinished(-500);
-        targetSeq.effect()
+    }
+}
+
+// Pass 2: Transition all targets concurrently into persistent Bless loops
+if (persist) {
+    for (const target of targets) {
+        const label = `${id} - ${target.name}`;
+        sequence.effect()
             .name(label)
             .file(closest(`jb2a.bless.200px.loop.${color}`))
             .attachTo(target)
@@ -90,8 +95,6 @@ for (const target of targets) {
             .fadeOut(500)
             .persist();
     }
-
-    sequence.addSequence(targetSeq);
 }
 
 await sequence.play();

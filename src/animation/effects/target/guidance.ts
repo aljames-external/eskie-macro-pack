@@ -5,6 +5,7 @@ import { closest } from '../../../lib/filemanager.js';
 import { settingsOverride } from '../../../lib/settings.js';
 import { adapter } from '../../../adapters/index.js';
 import { applySound, DEFAULT_SOUND_CONFIG } from '../../utils/sound.js';
+import { normalizeTargets, resolveStopArguments, TargetInput } from '../../utils/targets.js';
 
 export interface GuidanceConfig {
     id?: string;
@@ -54,36 +55,45 @@ function _addTargetGuidanceEffects(sequence: Sequence, target: Token, label: str
         .persist();
 }
 
-async function create(token: Token, target: Token, config: GuidanceConfig = {}): Promise<Sequence> {
+async function create(token: Token, targets: TargetInput, config: GuidanceConfig = {}): Promise<Sequence | null> {
     config = settingsOverride(config);
     const mConfig = adapter.mergeObject(DEFAULT_CONFIG, config);
     const { id, sound } = mConfig;
-    const label = `${target.name} ${id}`;
+
+    const targetList = normalizeTargets(targets);
+    if (targetList.length === 0) return null;
 
     const sequence = new Sequence();
     applySound(sequence, sound);
 
-    // Divine casting sigil extending from the caster toward the target
-    const castEffect = sequence.effect()
-        .file(closest('eskie.casting.divine.01.side.one_shot.yellow'))
-        .attachTo(token)
-        .scaleToObject(1, { considerTokenScale: true });
+    // Pass 1: Play divine casting sigil(s) concurrently; pause once on the final cast before applying buffs
+    for (let i = 0; i < targetList.length; i++) {
+        const target = targetList[i];
+        const castEffect = sequence.effect()
+            .file(closest('eskie.casting.divine.01.side.one_shot.yellow'))
+            .attachTo(token)
+            .scaleToObject(1, { considerTokenScale: true });
 
-    if (token !== target) {
-        castEffect.rotateTowards(target);
+        if (token !== target) {
+            castEffect.rotateTowards(target);
+        }
+
+        castEffect.animateProperty('spriteContainer', 'position.x', { from: -0.5, to: 0.05, duration: 750, gridUnits: true, ease: 'easeOutSine' });
+        if (i === targetList.length - 1) {
+            castEffect.waitUntilFinished(-750);
+        }
     }
 
-    castEffect
-        .animateProperty('spriteContainer', 'position.x', { from: -0.5, to: 0.05, duration: 750, gridUnits: true, ease: 'easeOutSine' })
-        .waitUntilFinished(-750);
-
-    _addTargetGuidanceEffects(sequence, target, label);
+    // Pass 2: Apply Guidance effects concurrently to all targets
+    for (const target of targetList) {
+        _addTargetGuidanceEffects(sequence, target, `${target.name} ${id}`);
+    }
 
     return sequence;
 }
 
-async function play(token: Token, target: Token, config: GuidanceConfig = {}): Promise<any> {
-    const sequence = await create(token, target, config);
+async function play(token: Token, targets: TargetInput, config: GuidanceConfig = {}): Promise<any> {
+    const sequence = await create(token, targets, config);
     if (sequence) return sequence.play();
 }
 
@@ -105,9 +115,27 @@ async function playEffect(target: Token, config: GuidanceConfig = {}): Promise<a
     if (sequence) return sequence.play();
 }
 
-async function stop(target: Token, config: GuidanceConfig = {}): Promise<void> {
+async function stopTarget(target: Token, config: GuidanceConfig = {}): Promise<void> {
     const { id } = adapter.mergeObject(DEFAULT_CONFIG, config);
     await Sequencer.EffectManager.endEffects({ name: `${target.name} ${id}`, object: target });
+}
+
+async function stop(
+    targetsOrToken?: TargetInput,
+    maybeTargetsOrConfig?: TargetInput | GuidanceConfig,
+    maybeConfig: GuidanceConfig = {}
+): Promise<void> {
+    const { targets: targetList, config } = resolveStopArguments<GuidanceConfig>(targetsOrToken, maybeTargetsOrConfig, maybeConfig);
+    const { id } = adapter.mergeObject(DEFAULT_CONFIG, config);
+
+    if (targetList.length === 0) {
+        await Sequencer.EffectManager.endEffects({ name: `* ${id}` });
+        return;
+    }
+
+    for (const target of targetList) {
+        await stopTarget(target, config);
+    }
 }
 
 export const guidance = {
@@ -117,7 +145,7 @@ export const guidance = {
     effect: {
         create: createEffect,
         play: playEffect,
-        stop,
+        stop: stopTarget,
         default_config: DEFAULT_CONFIG,
     },
     default_config: DEFAULT_CONFIG,
