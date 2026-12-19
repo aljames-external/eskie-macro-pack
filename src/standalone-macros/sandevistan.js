@@ -10,6 +10,7 @@ const token = canvas.tokens.controlled[0];
 if (!token) return ui.notifications.warn('Please select your Cyberpunk / Monk token!');
 
 const closest = (path) => game.modules.get('eskie-macros')?.api?.util?.closest?.(path) ?? path;
+const tokenMovement = game.modules.get('eskie-macros')?.api?.util?.tokenMovement ?? null;
 
 const id = 'Sandevistan';
 const msPerImage = 50;
@@ -31,7 +32,9 @@ function unregisterMovementHooks(hookKey) {
 // Toggle off if active
 const activeEffects = Sequencer.EffectManager.getEffects({ name: label, object: token }) ?? [];
 const hadHook = unregisterMovementHooks(label);
-if (activeEffects.length > 0 || hadHook) {
+const hadModuleTracking = Boolean(tokenMovement?.isActive?.(token, id));
+if (activeEffects.length > 0 || hadHook || hadModuleTracking) {
+    if (tokenMovement) await tokenMovement.stop(token, id);
     Sequencer.EffectManager.endEffects({ name: label, object: token });
     Sequencer.EffectManager.endEffects({ name: `${label} - Trail` });
     if (game.modules.get('fxmaster')?.active) {
@@ -119,57 +122,73 @@ function computeMovementMetrics(movedToken, movement, operation) {
     return { origin, destination, distance, travelTime };
 }
 
-let hueIteration = 0;
-let lastMovementId = null;
+function isAuthoritativeClient(user) {
+    const initiatingUserId = user?.id ?? (user && String(user) === user ? user : null);
+    if (initiatingUserId) return initiatingUserId === game.user.id;
+    const users = game.users;
+    if (users?.activeGM?.id) return users.activeGM.id === game.user.id;
+    const userList = Array.isArray(users) ? users : Array.from(users?.values?.() ?? users?.contents ?? []);
+    const activeGms = userList
+        .filter((u) => Boolean(u?.isGM && u?.active && u?.id))
+        .sort((a, b) => String(a.id).localeCompare(String(b.id)));
+    if (activeGms[0]?.id) return activeGms[0].id === game.user.id;
+    return Boolean(game.user.isGM);
+}
 
-const moveHookId = Hooks.on('moveToken', (document, movement, operation, user) => {
-    if (!document || document.id !== tokenId) return;
-    const initiatingUserId = user?.id ?? null;
-    if (initiatingUserId ? initiatingUserId !== game.user.id : !game.user.isGM) return;
+if (tokenMovement) {
+    await tokenMovement.start(token, 'sandevistan', { id, msPerImage, imageDuration });
+} else {
+    let hueIteration = 0;
+    let lastMovementId = null;
 
-    const movementId = movement?.id ?? null;
-    if (movementId && movementId === lastMovementId) return;
-    if (movementId) lastMovementId = movementId;
+    const moveHookId = Hooks.on('moveToken', (document, movement, operation, user) => {
+        if (!document || document.id !== tokenId) return;
+        if (!isAuthoritativeClient(user)) return;
 
-    const movedToken = document.object;
-    if (!movedToken) return;
+        const movementId = movement?.id ?? null;
+        if (movementId && movementId === lastMovementId) return;
+        if (movementId) lastMovementId = movementId;
 
-    const metrics = computeMovementMetrics(movedToken, movement, operation);
-    if (!metrics) return;
+        const movedToken = document.object;
+        if (!movedToken) return;
 
-    const repeats = msPerImage > 0 ? Math.max(1, Math.ceil(metrics.travelTime / msPerImage)) : 0;
-    const tokenRotation = movedToken.document.rotation ?? 0;
+        const metrics = computeMovementMetrics(movedToken, movement, operation);
+        if (!metrics) return;
 
-    let seq = new Sequence();
-    for (let i = 0; i < repeats; i++) {
-        const hue = (15.5 * (i + hueIteration)) % 360;
-        const color = hslToHex(hue, 100, 50);
+        const repeats = msPerImage > 0 ? Math.max(1, Math.ceil(metrics.travelTime / msPerImage)) : 0;
+        const tokenRotation = movedToken.document.rotation ?? 0;
 
-        seq = seq.effect()
-            .atLocation(movedToken)
-            .name(`${label} - Trail`);
-        if (imageDuration > 0) seq = seq.duration(imageDuration);
-        else seq = seq.persist();
-        seq = seq.delay(msPerImage * i)
-            .copySprite(movedToken)
-            .spriteRotation(-tokenRotation)
-            .scaleToObject(1, { considerTokenScale: true })
-            .belowTokens()
-            .opacity(1)
-            .tint(color)
-            .extraEndDuration(500)
-            .zIndex(0);
-    }
+        let seq = new Sequence();
+        for (let i = 0; i < repeats; i++) {
+            const hue = (15.5 * (i + hueIteration)) % 360;
+            const color = hslToHex(hue, 100, 50);
 
-    hueIteration += repeats;
-    seq.play();
-});
+            seq = seq.effect()
+                .atLocation(movedToken)
+                .name(`${label} - Trail`);
+            if (imageDuration > 0) seq = seq.duration(imageDuration);
+            else seq = seq.persist();
+            seq = seq.delay(msPerImage * i)
+                .copySprite(movedToken)
+                .spriteRotation(-tokenRotation)
+                .scaleToObject(1, { considerTokenScale: true })
+                .belowTokens()
+                .opacity(1)
+                .tint(color)
+                .extraEndDuration(500)
+                .zIndex(0);
+        }
 
-const deleteHookId = Hooks.on('deleteToken', (document) => {
-    if (document?.id === tokenId) unregisterMovementHooks(label);
-});
+        hueIteration += repeats;
+        seq.play();
+    });
 
-game._eskieMovementHooks.set(label, { moveHookId, deleteHookId });
+    const deleteHookId = Hooks.on('deleteToken', (document) => {
+        if (document?.id === tokenId) unregisterMovementHooks(label);
+    });
+
+    game._eskieMovementHooks.set(label, { moveHookId, deleteHookId });
+}
 
 const sequence = new Sequence();
 

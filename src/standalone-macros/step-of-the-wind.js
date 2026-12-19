@@ -10,6 +10,7 @@ const token = canvas.tokens.controlled[0];
 if (!token) return ui.notifications.warn('Please select your Monk token!');
 
 const closest = (path) => game.modules.get('eskie-macros')?.api?.util?.closest?.(path) ?? path;
+const tokenMovement = game.modules.get('eskie-macros')?.api?.util?.tokenMovement ?? null;
 
 const id = 'step-of-the-wind';
 const tokenId = token.id;
@@ -28,7 +29,9 @@ function unregisterMovementHooks(hookKey) {
 
 const activeEffects = Sequencer.EffectManager.getEffects({ name: label, object: token }) ?? [];
 const hadHook = unregisterMovementHooks(label);
-if (activeEffects.length > 0 || hadHook) {
+const hadModuleTracking = Boolean(tokenMovement?.isActive?.(token, id));
+if (activeEffects.length > 0 || hadHook || hadModuleTracking) {
+    if (tokenMovement) await tokenMovement.stop(token, id);
     Sequencer.EffectManager.endEffects({ name: `${label} - Trail` });
     Sequencer.EffectManager.endEffects({ name: label, object: token });
     return ui.notifications.info('Ended Step of the Wind.');
@@ -101,73 +104,89 @@ function computeMovementMetrics(movedToken, movement, operation) {
     return { origin, destination, distance, rotation, travelTime };
 }
 
-let lastMovementId = null;
+function isAuthoritativeClient(user) {
+    const initiatingUserId = user?.id ?? (user && String(user) === user ? user : null);
+    if (initiatingUserId) return initiatingUserId === game.user.id;
+    const users = game.users;
+    if (users?.activeGM?.id) return users.activeGM.id === game.user.id;
+    const userList = Array.isArray(users) ? users : Array.from(users?.values?.() ?? users?.contents ?? []);
+    const activeGms = userList
+        .filter((u) => Boolean(u?.isGM && u?.active && u?.id))
+        .sort((a, b) => String(a.id).localeCompare(String(b.id)));
+    if (activeGms[0]?.id) return activeGms[0].id === game.user.id;
+    return Boolean(game.user.isGM);
+}
 
-const moveHookId = Hooks.on('moveToken', (document, movement, operation, user) => {
-    if (!document || document.id !== tokenId) return;
-    const initiatingUserId = user?.id ?? null;
-    if (initiatingUserId ? initiatingUserId !== game.user.id : !game.user.isGM) return;
+if (tokenMovement) {
+    await tokenMovement.start(token, 'stepOfTheWind', { id });
+} else {
+    let lastMovementId = null;
 
-    const movementId = movement?.id ?? null;
-    if (movementId && movementId === lastMovementId) return;
-    if (movementId) lastMovementId = movementId;
+    const moveHookId = Hooks.on('moveToken', (document, movement, operation, user) => {
+        if (!document || document.id !== tokenId) return;
+        if (!isAuthoritativeClient(user)) return;
 
-    const movedToken = document.object;
-    if (!movedToken) return;
+        const movementId = movement?.id ?? null;
+        if (movementId && movementId === lastMovementId) return;
+        if (movementId) lastMovementId = movementId;
 
-    const metrics = computeMovementMetrics(movedToken, movement, operation);
-    if (!metrics) return;
+        const movedToken = document.object;
+        if (!movedToken) return;
 
-    const { destination, rotation, travelTime } = metrics;
-    const particleRepeats = Math.max(1, Math.round(travelTime / 250));
-    const tokenWidth = movedToken.document.width ?? 1;
+        const metrics = computeMovementMetrics(movedToken, movement, operation);
+        if (!metrics) return;
 
-    new Sequence()
-        .effect()
-            .file(closest('eskie.smoke.01.white'))
-            .atLocation(movedToken)
-            .spriteRotation(rotation)
-            .scaleToObject(1.75, { considerTokenScale: true })
-            .belowTokens()
+        const { destination, rotation, travelTime } = metrics;
+        const particleRepeats = Math.max(1, Math.round(travelTime / 250));
+        const tokenWidth = movedToken.document.width ?? 1;
 
-        .effect()
-            .file(closest('eskie.nature.flower.particle.01.blue'))
-            .atLocation(movedToken)
-            .spriteRotation(rotation + 135)
-            .scaleToObject(1.5)
-            .playbackRate(2)
-            .duration(1500)
-            .fadeOut(500)
-            .repeats(particleRepeats, 250, 250)
-            .playIf(travelTime > 250)
+        new Sequence()
+            .effect()
+                .file(closest('eskie.smoke.01.white'))
+                .atLocation(movedToken)
+                .spriteRotation(rotation)
+                .scaleToObject(1.75, { considerTokenScale: true })
+                .belowTokens()
 
-        .effect()
-            .name(`${label} - Trail`)
-            .file(closest('eskie.trail.token.generic.01.white'))
-            .attachTo(movedToken)
-            .rotateTowards(destination, { attachTo: false })
-            .scaleToObject(1.5, { considerTokenScale: true })
-            .spriteOffset({ x: -(1.5 * tokenWidth) }, { gridUnits: true })
-            .opacity(1)
-            .persist()
-            .timeRange(250, 750)
-            .fadeOut(500, { ease: 'easeOutQuint' })
-            .filter('ColorMatrix', { saturate: 3 })
-            .playIf(travelTime > 250)
+            .effect()
+                .file(closest('eskie.nature.flower.particle.01.blue'))
+                .atLocation(movedToken)
+                .spriteRotation(rotation + 135)
+                .scaleToObject(1.5)
+                .playbackRate(2)
+                .duration(1500)
+                .fadeOut(500)
+                .repeats(particleRepeats, 250, 250)
+                .playIf(travelTime > 250)
 
-        .wait(Math.max(travelTime - 250, 250))
+            .effect()
+                .name(`${label} - Trail`)
+                .file(closest('eskie.trail.token.generic.01.white'))
+                .attachTo(movedToken)
+                .rotateTowards(destination, { attachTo: false })
+                .scaleToObject(1.5, { considerTokenScale: true })
+                .spriteOffset({ x: -(1.5 * tokenWidth) }, { gridUnits: true })
+                .opacity(1)
+                .persist()
+                .timeRange(250, 750)
+                .fadeOut(500, { ease: 'easeOutQuint' })
+                .filter('ColorMatrix', { saturate: 3 })
+                .playIf(travelTime > 250)
 
-        .thenDo(async () => {
-            Sequencer.EffectManager.endEffects({ name: `${label} - Trail` });
-        })
-        .play();
-});
+            .wait(Math.max(travelTime - 250, 250))
 
-const deleteHookId = Hooks.on('deleteToken', (document) => {
-    if (document?.id === tokenId) unregisterMovementHooks(label);
-});
+            .thenDo(async () => {
+                Sequencer.EffectManager.endEffects({ name: `${label} - Trail` });
+            })
+            .play();
+    });
 
-game._eskieMovementHooks.set(label, { moveHookId, deleteHookId });
+    const deleteHookId = Hooks.on('deleteToken', (document) => {
+        if (document?.id === tokenId) unregisterMovementHooks(label);
+    });
+
+    game._eskieMovementHooks.set(label, { moveHookId, deleteHookId });
+}
 
 const sequence = new Sequence();
 
