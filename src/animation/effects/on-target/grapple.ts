@@ -20,7 +20,7 @@ export const DEFAULT_CONFIG = {
 };
 
 function create(token: Token, target: Token, config: GrappleConfig = {}): Sequence {
-    config = settingsOverride(config);
+    config = settingsOverride(tokenMovement.sanitizeConfig(config));
     const { id, sound } = adapter.mergeObject(DEFAULT_CONFIG, config);
     const label = tokenMovement.getLabel(id, token);
 
@@ -49,17 +49,17 @@ function create(token: Token, target: Token, config: GrappleConfig = {}): Sequen
 }
 
 async function play(token: Token, target: Token, config: GrappleConfig = {}): Promise<any> {
-    const mergedConfig = adapter.mergeObject(DEFAULT_CONFIG, config);
+    const mergedConfig = adapter.mergeObject(DEFAULT_CONFIG, tokenMovement.sanitizeConfig(config));
     await tokenMovement.start(token, 'grapple', {
         ...mergedConfig,
         targetUuid: target.document.uuid,
     });
-    const sequence = create(token, target, config);
+    const sequence = create(token, target, mergedConfig);
     if (sequence) return sequence.play();
 }
 
 async function stop(token: Token, _target?: Token, config: GrappleConfig = {}): Promise<void> {
-    const { id } = adapter.mergeObject(DEFAULT_CONFIG, config);
+    const { id } = adapter.mergeObject(DEFAULT_CONFIG, tokenMovement.sanitizeConfig(config));
     const label = tokenMovement.getLabel(id, token);
     await tokenMovement.stop(token, id);
     Sequencer.EffectManager.endEffects({ name: `${label} - Trail` });
@@ -76,7 +76,7 @@ async function movement(
     const targetUuid = mergedConfig.targetUuid;
     if (!targetUuid) return;
 
-    const targetDoc = (foundry.utils.fromUuidSync?.(targetUuid) as any) ?? await adapter.fromUuid(targetUuid);
+    const targetDoc = adapter.fromUuidSync(targetUuid) ?? await adapter.fromUuid(targetUuid);
     const target = targetDoc?.object;
     if (!target) return;
 
@@ -139,7 +139,7 @@ async function movement(
     return travelSeq.play();
 }
 
-tokenMovement.registerHandler('grapple', movement);
+tokenMovement.registerHandler('grapple', movement, { defaultId: DEFAULT_CONFIG.id });
 
 
 export const grapple = {

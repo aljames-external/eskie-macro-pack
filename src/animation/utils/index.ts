@@ -5,6 +5,7 @@ import { grid } from './grid.js';
 import { sound } from './sound.js';
 import { motion } from './motion.js';
 import { targets } from './targets.js';
+import { tokenMovement } from './token-movement.js';
 
 export const utils = {
     positions,
@@ -14,4 +15,5 @@ export const utils = {
     sound,
     motion,
     targets,
+    tokenMovement,
 };

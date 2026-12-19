@@ -1,5 +1,6 @@
 import { MODULE_ID, SECONDS } from '../../lib/constants.js';
 import { adapter } from '../../adapters/index.js';
+import { socket } from '../../adapters/modules/socketlib/socketlib-module-adapter.js';
 import { log } from '../../lib/logger.js';
 import { matt } from './matt-tiles.js';
 
@@ -23,13 +24,29 @@ export interface MovementEffectRegistration {
     config: Record<string, unknown>;
 }
 
+export interface MovementHandlerOptions {
+    defaultId?: string;
+}
+
 export type MovementEffectHandler = (
     token: Token,
     movement: TokenMovementContext,
     config: Record<string, unknown>
 ) => void | Promise<unknown>;
 
+const NON_SERIALIZABLE_CONFIG_KEYS = new Set([
+    'info',
+    'animation',
+    'activeEffect',
+    'item',
+    'activity',
+    'template',
+    'targets',
+    'workflow',
+]);
+
 const handlers = new Map<string, MovementEffectHandler>();
+const handlerDefaultIds = new Map<string, string>();
 const pendingRegistrations = new Map<string, Map<string, MovementEffectRegistration>>();
 const fallbackRegistrations = new Map<string, Map<string, MovementEffectRegistration>>();
 const lastProcessedMovementIds = new Map<string, string>();
@@ -43,9 +60,51 @@ function getLabel(id: string, token: Token): string {
     return `${id} - ${token.id}`;
 }
 
+function sanitizeSerializableValue(value: unknown, seen: WeakSet<object>): unknown {
+    if (value === null || value === true || value === false || Number.isFinite(value)) {
+        return value;
+    }
+    if (value === undefined) return undefined;
+
+    const proto = Object.getPrototypeOf(value);
+    if (proto === String.prototype && String(value) === value) return value;
+
+    if (Array.isArray(value)) {
+        if (seen.has(value)) return undefined;
+        seen.add(value);
+        const result: unknown[] = [];
+        for (const item of value) {
+            const cleanItem = sanitizeSerializableValue(item, seen);
+            if (cleanItem !== undefined) result.push(cleanItem);
+        }
+        seen.delete(value);
+        return result;
+    }
+
+    if (proto === Object.prototype || proto === null) {
+        const obj = value as Record<string, unknown>;
+        if (seen.has(obj)) return undefined;
+        seen.add(obj);
+        const result: Record<string, unknown> = {};
+        for (const [key, entryVal] of Object.entries(obj)) {
+            if (NON_SERIALIZABLE_CONFIG_KEYS.has(key)) continue;
+            const cleanVal = sanitizeSerializableValue(entryVal, seen);
+            if (cleanVal !== undefined) result[key] = cleanVal;
+        }
+        seen.delete(obj);
+        return result;
+    }
+
+    // Drop functions, symbols, Foundry Documents, and non-plain class instances
+    return undefined;
+}
+
 function stripNonSerializableConfig(config: Record<string, unknown>): Record<string, unknown> {
-    const { info: _info, ...rest } = config;
-    return rest;
+    const cleaned = sanitizeSerializableValue(config, new WeakSet<object>());
+    if (cleaned && !Array.isArray(cleaned)) {
+        return cleaned as Record<string, unknown>;
+    }
+    return {};
 }
 
 function readStoredRegistrations(tokenDoc: TokenDocument): Record<string, MovementEffectRegistration> {
@@ -58,6 +117,42 @@ function readStoredRegistrations(tokenDoc: TokenDocument): Record<string, Moveme
         }
     }
     return valid;
+}
+
+function recoverRegistrationsFromPersistentEffects(
+    tokenDoc: TokenDocument,
+    existingKeys: Set<string>
+): MovementEffectRegistration[] {
+    const token = tokenDoc.object;
+    if (!token || !tokenDoc.id || handlerDefaultIds.size === 0) return [];
+
+    const activeEffects = Sequencer?.EffectManager?.getEffects?.({ object: token }) ?? [];
+    if (!Array.isArray(activeEffects) || activeEffects.length === 0) return [];
+
+    const recovered: MovementEffectRegistration[] = [];
+    for (const [handlerName, defaultId] of handlerDefaultIds.entries()) {
+        const safeKey = toSafeFlagKey(defaultId);
+        if (existingKeys.has(safeKey)) continue;
+
+        const expectedLabel = `${defaultId} - ${tokenDoc.id}`;
+        const match = activeEffects.find((eff: any) => Boolean(eff?.data?.persist) && eff?.data?.name === expectedLabel);
+        if (!match) continue;
+
+        const recoveredConfig: Record<string, unknown> = { id: defaultId };
+        const effectTarget = match?.data?.target;
+        if (effectTarget && String(effectTarget) === effectTarget) {
+            recoveredConfig.targetUuid = effectTarget;
+        }
+
+        existingKeys.add(safeKey);
+        recovered.push({
+            id: defaultId,
+            handler: handlerName,
+            config: recoveredConfig,
+        });
+    }
+
+    return recovered;
 }
 
 function getActiveRegistrationsForToken(tokenDoc: TokenDocument): MovementEffectRegistration[] {
@@ -81,7 +176,23 @@ function getActiveRegistrationsForToken(tokenDoc: TokenDocument): MovementEffect
             }
         }
     }
+
+    const existingKeys = new Set<string>(merged.keys());
+    const recovered = recoverRegistrationsFromPersistentEffects(tokenDoc, existingKeys);
+    for (const entry of recovered) {
+        merged.set(toSafeFlagKey(entry.id), entry);
+    }
+
     return Array.from(merged.values());
+}
+
+function isActive(token: Token, id: string): boolean {
+    if (!token?.id) return false;
+    const safeKey = toSafeFlagKey(id);
+    if (pendingRegistrations.get(token.id)?.has(safeKey)) return true;
+    if (fallbackRegistrations.get(token.id)?.has(safeKey)) return true;
+    const stored = readStoredRegistrations(token.document);
+    return safeKey in stored;
 }
 
 function isTeleportMovement(movement: any): boolean {
@@ -182,12 +293,44 @@ function resolveMovementContext(
     };
 }
 
+function getDeterministicActiveGMId(): string | null {
+    const users = game.users as any;
+    if (users?.activeGM?.id) return users.activeGM.id;
+
+    const userList = Array.isArray(users)
+        ? users
+        : Array.from(users?.values?.() ?? users?.contents ?? []);
+    const activeGms = userList
+        .filter((u: any) => Boolean(u?.isGM && u?.active && u?.id))
+        .sort((a: any, b: any) => String(a.id).localeCompare(String(b.id)));
+    return activeGms[0]?.id ?? null;
+}
+
 function isAuthoritativeClient(user: any): boolean {
-    const initiatingUserId = user?.id ?? (user ? String(user) : null);
+    const initiatingUserId = user?.id ?? (user && String(user) === user ? user : null);
     if (initiatingUserId) return initiatingUserId === game.user.id;
-    const activeGm = (game.users as any)?.activeGM;
-    if (activeGm) return game.user.id === activeGm.id;
+    const activeGmId = getDeterministicActiveGMId();
+    if (activeGmId) return game.user.id === activeGmId;
     return Boolean(game.user.isGM);
+}
+
+function canUpdateTokenDocument(doc: any): boolean {
+    if (!doc) return false;
+    if (game.user.isGM) return true;
+    return doc.isOwner !== false;
+}
+
+function canEditTokenViaSocket(): boolean {
+    return Boolean(game.modules.get('socketlib')?.active && adapter.socketlib?.socketInstance?.executeAsGM);
+}
+
+function storeFallbackRegistration(tokenId: string, safeKey: string, entry: MovementEffectRegistration): void {
+    let tokenFallback = fallbackRegistrations.get(tokenId);
+    if (!tokenFallback) {
+        tokenFallback = new Map<string, MovementEffectRegistration>();
+        fallbackRegistrations.set(tokenId, tokenFallback);
+    }
+    tokenFallback.set(safeKey, entry);
 }
 
 function handleMoveToken(document: TokenDocument, movement: any, operation: any, user: any): void {
@@ -229,11 +372,27 @@ function handleMoveToken(document: TokenDocument, movement: any, operation: any,
     }
 }
 
-function handleDeleteToken(document: TokenDocument): void {
+function handleDeleteToken(document: TokenDocument, _options?: unknown, userId?: string): void {
     if (!document?.id) return;
     pendingRegistrations.delete(document.id);
     fallbackRegistrations.delete(document.id);
     lastProcessedMovementIds.delete(document.id);
+
+    const deletedUuid = document.uuid;
+    if (!deletedUuid || !isAuthoritativeClient(userId)) return;
+
+    const placeables = (canvas?.tokens as any)?.placeables ?? [];
+    for (const token of placeables) {
+        if (!token?.document || token.id === document.id) continue;
+        const stored = readStoredRegistrations(token.document);
+        for (const entry of Object.values(stored)) {
+            if (entry.config?.targetUuid === deletedUuid) {
+                stop(token, entry.id).catch((err) => {
+                    log.warn(`Failed to clean up linked movement effect "${entry.id}" on token "${token.name}":`, err);
+                });
+            }
+        }
+    }
 }
 
 /**
@@ -249,13 +408,21 @@ export function initTokenMovementHooks(): void {
 /**
  * Registers a named movement handler callback invoked whenever a tracked token moves.
  */
-function registerHandler(name: string, handler: MovementEffectHandler): void {
+function registerHandler(
+    name: string,
+    handler: MovementEffectHandler,
+    options: MovementHandlerOptions = {}
+): void {
     handlers.set(name, handler);
+    if (options.defaultId) {
+        handlerDefaultIds.set(name, options.defaultId);
+    }
 }
 
 /**
  * Activates native movement tracking for an effect on a token.
- * Stores the entry in memory immediately (zero startup delay) and persists it to the TokenDocument flag.
+ * Stores the entry in memory immediately (zero startup delay) and persists it to the TokenDocument flag
+ * so tracking survives browser reloads and Foundry restarts.
  */
 async function start(
     token: Token,
@@ -275,7 +442,10 @@ async function start(
     };
 
     const doc = token.document as any;
-    if (doc?.setFlag && doc?.getFlag) {
+    const canPersistDirectly = Boolean(doc?.setFlag && doc?.getFlag && canUpdateTokenDocument(doc));
+    const canPersistViaSocket = canEditTokenViaSocket();
+
+    if (canPersistDirectly || canPersistViaSocket) {
         let tokenPending = pendingRegistrations.get(tokenId);
         if (!tokenPending) {
             tokenPending = new Map<string, MovementEffectRegistration>();
@@ -284,11 +454,31 @@ async function start(
         tokenPending.set(safeKey, entry);
 
         try {
-            const existing = readStoredRegistrations(token.document);
-            await doc.setFlag(MODULE_ID, MOVEMENT_FLAG_KEY, {
-                ...existing,
-                [safeKey]: entry,
-            });
+            if (canPersistDirectly) {
+                const existing = readStoredRegistrations(token.document);
+                await doc.setFlag(MODULE_ID, MOVEMENT_FLAG_KEY, {
+                    ...existing,
+                    [safeKey]: entry,
+                });
+            } else {
+                await socket.token.edit(tokenId, {
+                    [`flags.${MODULE_ID}.${MOVEMENT_FLAG_KEY}.${safeKey}`]: entry,
+                });
+            }
+        } catch (err) {
+            if (canPersistDirectly && canPersistViaSocket && !game.user.isGM) {
+                try {
+                    await socket.token.edit(tokenId, {
+                        [`flags.${MODULE_ID}.${MOVEMENT_FLAG_KEY}.${safeKey}`]: entry,
+                    });
+                    return;
+                } catch (socketErr) {
+                    log.warn(`Failed to persist movement effect "${id}" via socket for token "${token.name}"; using session fallback.`, socketErr);
+                }
+            } else {
+                log.warn(`Failed to persist movement effect "${id}" on token "${token.name}"; using session fallback.`, err);
+            }
+            storeFallbackRegistration(tokenId, safeKey, entry);
         } finally {
             tokenPending.delete(safeKey);
             if (tokenPending.size === 0) pendingRegistrations.delete(tokenId);
@@ -296,12 +486,7 @@ async function start(
         return;
     }
 
-    let tokenFallback = fallbackRegistrations.get(tokenId);
-    if (!tokenFallback) {
-        tokenFallback = new Map<string, MovementEffectRegistration>();
-        fallbackRegistrations.set(tokenId, tokenFallback);
-    }
-    tokenFallback.set(safeKey, entry);
+    storeFallbackRegistration(tokenId, safeKey, entry);
 }
 
 /**
@@ -327,12 +512,33 @@ async function stop(token: Token, id: string): Promise<void> {
     if (safeKey in existing) {
         delete existing[safeKey];
         const doc = token.document as any;
-        if (Object.keys(existing).length === 0) {
-            await doc?.unsetFlag?.(MODULE_ID, MOVEMENT_FLAG_KEY);
-        } else {
-            await doc?.update?.({
-                [`flags.${MODULE_ID}.${MOVEMENT_FLAG_KEY}.-=${safeKey}`]: null,
-            });
+        const canPersistDirectly = canUpdateTokenDocument(doc);
+        const canPersistViaSocket = canEditTokenViaSocket();
+        const removeAll = Object.keys(existing).length === 0;
+        const deletionUpdate = removeAll
+            ? adapter.formatDeletionUpdate(`flags.${MODULE_ID}`, MOVEMENT_FLAG_KEY)
+            : adapter.formatDeletionUpdate(`flags.${MODULE_ID}.${MOVEMENT_FLAG_KEY}`, safeKey);
+
+        try {
+            if (canPersistDirectly) {
+                if (removeAll && doc?.unsetFlag) {
+                    await doc.unsetFlag(MODULE_ID, MOVEMENT_FLAG_KEY);
+                } else if (doc?.update) {
+                    await doc.update(deletionUpdate);
+                }
+            } else if (canPersistViaSocket && tokenId) {
+                await socket.token.edit(tokenId, deletionUpdate);
+            }
+        } catch (err) {
+            if (canPersistDirectly && canPersistViaSocket && !game.user.isGM && tokenId) {
+                try {
+                    await socket.token.edit(tokenId, deletionUpdate);
+                } catch (socketErr) {
+                    log.warn(`Failed to clear movement effect "${id}" via socket for token "${token.name}".`, socketErr);
+                }
+            } else {
+                log.warn(`Failed to clear movement effect "${id}" on token "${token.name}".`, err);
+            }
         }
     }
 
@@ -360,6 +566,9 @@ export const tokenMovement = {
     registerHandler,
     start,
     stop,
+    isActive,
+    isAuthoritativeClient,
+    sanitizeConfig: stripNonSerializableConfig,
     getLabel,
     handleMoveToken,
 };

@@ -42,7 +42,7 @@ export const DEFAULT_CONFIG = {
 };
 
 function create(token: Token, config: SandevistanConfig = {}): Sequence {
-    config = settingsOverride(config);
+    config = settingsOverride(tokenMovement.sanitizeConfig(config));
     const { id, sound } = adapter.mergeObject(DEFAULT_CONFIG, config);
     const label = tokenMovement.getLabel(id, token);
 
@@ -94,14 +94,14 @@ function create(token: Token, config: SandevistanConfig = {}): Sequence {
 }
 
 async function play(token: Token, config: SandevistanConfig = {}): Promise<any> {
-    const mergedConfig = adapter.mergeObject(DEFAULT_CONFIG, config);
+    const mergedConfig = adapter.mergeObject(DEFAULT_CONFIG, tokenMovement.sanitizeConfig(config));
     await tokenMovement.start(token, 'sandevistan', mergedConfig);
-    const sequence = create(token, config);
+    const sequence = create(token, mergedConfig);
     if (sequence) return sequence.play();
 }
 
 async function stop(token: Token, config: SandevistanConfig = {}): Promise<void> {
-    const { id, imageDuration } = adapter.mergeObject(DEFAULT_CONFIG, config);
+    const { id, imageDuration } = adapter.mergeObject(DEFAULT_CONFIG, tokenMovement.sanitizeConfig(config));
     const label = tokenMovement.getLabel(id, token);
     if (token.id) hueIterations.delete(token.id);
     await tokenMovement.stop(token, id);
@@ -173,7 +173,7 @@ async function movement(
     return travelSeq.play();
 }
 
-tokenMovement.registerHandler('sandevistan', movement);
+tokenMovement.registerHandler('sandevistan', movement, { defaultId: DEFAULT_CONFIG.id });
 
 
 export const sandevistan = {

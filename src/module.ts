@@ -5,7 +5,7 @@ import { standaloneMacros } from './lib/standalone-macros.js';
 import { adapter, Adapter } from './adapters/index.js';
 
 import { closest } from './lib/filemanager.js';
-import { initTokenMovementHooks } from './animation/utils/token-movement.js';
+import { initTokenMovementHooks, tokenMovement } from './animation/utils/token-movement.js';
 
 // Import module settings to also run its initialization code
 import './settings.js';
@@ -46,6 +46,7 @@ export function setupModule(): void {
             standaloneMacros,
             util: {
                 closest,
+                tokenMovement,
                 tokens: {
                     getDistance: (t1: Token, t2: Token) => adapter.getDistance(t1, t2),
                     getNearestSquareCenter: (t1: Token, t2: Token) => adapter.getNearestSquareCenter(t1, t2),
@@ -57,6 +58,9 @@ export function setupModule(): void {
 }
 
 Hooks.once('init', async () => {
+    // Register native movement tracking hooks immediately on startup so persisted flags work across reloads
+    initTokenMovementHooks();
+
     // Initialize unified adapter layer across Foundry platform, game system, and active modules
     await adapter.init();
 
@@ -72,7 +76,6 @@ Hooks.once('init', async () => {
     ]);
 
     setupModule();
-    initTokenMovementHooks();
     log.info('Eskie Macro Pack module ready');
 });
 

@@ -88,7 +88,7 @@ function proneCreate(token: Token, target: Token, config: any = {}) {
 }
 
 function chargeCreate(token: Token, config: any = {}) {
-    config = settingsOverride(config);
+    config = settingsOverride(tokenMovement.sanitizeConfig(config));
     const mConfig = adapter.mergeObject(DEFAULT_CONFIG, config);
     const { id, color, sound } = mConfig;
     const label = tokenMovement.getLabel(id, token);
@@ -118,14 +118,14 @@ function chargeCreate(token: Token, config: any = {}) {
 }
 
 async function chargePlay(token: Token, config: any = {}) {
-    const mergedConfig = adapter.mergeObject(DEFAULT_CONFIG, config);
+    const mergedConfig = adapter.mergeObject(DEFAULT_CONFIG, tokenMovement.sanitizeConfig(config));
     await tokenMovement.start(token, 'elkCharge', mergedConfig);
-    const sequence = chargeCreate(token, config);
+    const sequence = chargeCreate(token, mergedConfig);
     if (sequence) return sequence.play();
 }
 
 async function chargeStop(token: Token, config: any = {}) {
-    const { id } = adapter.mergeObject(DEFAULT_CONFIG, config);
+    const { id } = adapter.mergeObject(DEFAULT_CONFIG, tokenMovement.sanitizeConfig(config));
     const label = tokenMovement.getLabel(id, token);
     await tokenMovement.stop(token, id);
     Sequencer.EffectManager.endEffects({ name: `${label} - Trail` });
@@ -187,7 +187,7 @@ async function chargeMovement(
     return travelSeq.play();
 }
 
-tokenMovement.registerHandler('elkCharge', chargeMovement);
+tokenMovement.registerHandler('elkCharge', chargeMovement, { defaultId: DEFAULT_CONFIG.id });
 
 export const elkAttunement = {
     prone: {

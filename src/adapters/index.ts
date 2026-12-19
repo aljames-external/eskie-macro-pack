@@ -4,7 +4,7 @@ import { GenericSystemAdapter } from './system/generic-system-adapter.js';
 import { initializeModuleAdapters, BaseModuleAdapter } from './modules/index.js';
 import { autoanimationsAdapter, AutoanimationsModuleAdapter } from './modules/autoanimations/autoanimations-module-adapter.js';
 import { blfxAdapter } from './modules/blfx/blfx-module-adapter.js';
-import { socketlibAdapter } from './modules/socketlib/socketlib-module-adapter.js';
+import { socketlibAdapter, SocketlibModuleAdapter } from './modules/socketlib/socketlib-module-adapter.js';
 import { midiQolAdapter } from './modules/midi-qol/midi-qol-module-adapter.js';
 import { autorecManager } from './modules/autorec/autorec-module-adapter.js';
 import { massEditAdapter } from './modules/mass-edit/mass-edit-module-adapter.js';
@@ -93,8 +93,8 @@ class Adapter {
             ?? blfxAdapter;
     }
 
-    get socketlib() {
-        return this.modules.get('socketlib') ?? socketlibAdapter;
+    get socketlib(): SocketlibModuleAdapter {
+        return (this.modules.get('socketlib') as SocketlibModuleAdapter) ?? socketlibAdapter;
     }
 
     get midiQol() {
